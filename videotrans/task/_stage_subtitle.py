@@ -14,14 +14,11 @@ class SubtitleMixin:
 
     def _process_subtitles(self) -> Union[tuple[str, str], None]:
         logger.debug(f"\n======准备要嵌入的字幕:{self.cfg.subtitle_type=}=====")
-        burn_anns = bool(
-            getattr(self.cfg, "burn_annotations", False)
-            and getattr(self.cfg, "annotations", None)
-            and self.cfg.subtitle_type in [1, 3]
-        )
+        burn_anns = self.cfg.has_burn_annotations
         subtitle_langcode = translator.get_subtitle_code(show_target=self.cfg.target_language)
 
-        has_target_srt = Path(self.cfg.target_sub).exists() and Path(self.cfg.target_sub).stat().st_size > 0
+        target_srt = Path(self.cfg.target_sub)
+        has_target_srt = target_srt.exists() and target_srt.stat().st_size > 0
         if not has_target_srt:
             if burn_anns:
                 from videotrans.util._annotations_ass import build_annotations_ass
@@ -34,7 +31,7 @@ class SubtitleMixin:
                     encoding="utf-8",
                 )
                 return only_ann_ass.name, subtitle_langcode
-            if not Path(self.cfg.target_sub).exists():
+            if not target_srt.exists():
                 raise VideoTransError(tr("No valid subtitle file exists")+self.cfg.target_sub)
 
         if not Path(self.cfg.source_sub).exists() or (self.cfg.source_language_code == self.cfg.target_language_code):
@@ -81,7 +78,6 @@ class SubtitleMixin:
             with Path(process_end_subtitle).open('w', encoding='utf-8') as f:
                 f.write(srt_string)
 
-        subtitle_langcode = translator.get_subtitle_code(show_target=self.cfg.target_language)
         logger.debug(
             f'最终确定字幕嵌入类型:{self.cfg.subtitle_type} ,目标字幕语言:{subtitle_langcode}, 字幕文件:{process_end_subtitle}\n')
         if self.cfg.subtitle_type in [2, 4]:

@@ -390,25 +390,28 @@ def scan_video_annotations(
         ts = int(ts_ms)
         if first_ts_ms is None:
             first_ts_ms = ts
+        previous_ts = last_ts_ms
         last_ts_ms = max(last_ts_ms, ts)
         sampled_count += 1
 
         sig = _roi_signature(arr, tile_w=16, tile_h=9)
-        if last_sig is not None and sig is not None and _sig_is_static(last_sig, sig):
+        if _sig_is_static(last_sig, sig):
+            # Only text confirmed on the preceding sample is visible on an unchanged frame.
             for trk in active_tracks:
-                trk["last_ms"] = ts
-                trk["samples"] += 1
-            continue
-        last_sig = sig
+                if trk["last_ms"] == previous_ts:
+                    trk["last_ms"] = ts
+                    trk["samples"] += 1
+            blocks = []
+        else:
+            last_sig = sig
+            if provider is None:
+                provider = ocr_pkg.get_cached_provider(provider=PADDLE_OCR)
+            ocr_res = provider.recognize(arr, language)
+            ocr_calls += 1
 
-        if provider is None:
-            provider = ocr_pkg.get_cached_provider(provider=PADDLE_OCR)
-        ocr_res = provider.recognize(arr, language)
-        ocr_calls += 1
-
-        fh, fw = arr.shape[:2]
-        raw_lines = getattr(ocr_res, "lines", None) or (ocr_res.get("lines") if isinstance(ocr_res, dict) else None) or []
-        blocks = cluster_callout_lines(raw_lines, fw, fh, exclude_roi=norm_exclude)
+            fh, fw = arr.shape[:2]
+            raw_lines = getattr(ocr_res, "lines", None) or (ocr_res.get("lines") if isinstance(ocr_res, dict) else None) or []
+            blocks = cluster_callout_lines(raw_lines, fw, fh, exclude_roi=norm_exclude)
 
         matched_track_idxs: set[int] = set()
         for blk in blocks:
@@ -455,8 +458,8 @@ def scan_video_annotations(
                 matched_track_idxs.add(len(active_tracks) - 1)
 
         still_active: list[dict[str, Any]] = []
-        for idx, trk in enumerate(active_tracks):
-            if idx not in matched_track_idxs and (ts - trk["last_ms"]) >= grace_ms:
+        for trk in active_tracks:
+            if (ts - trk["last_ms"]) >= grace_ms:
                 trk["end_ms"] = min(ts, trk["last_ms"] + step_ms)
                 closed_tracks.append(trk)
             else:
@@ -483,11 +486,15 @@ def scan_video_annotations(
             continue
 
         span_ms = max(step_ms, int(trk["end_ms"]) - int(trk["start_ms"]))
+        x, y, w, h = trk["box"]
+        center_x, center_y = x + w / 2, y + h / 2
         if (
             filter_static
             and sampled_count >= 5
             and total_span_ms >= 4000
             and (span_ms / float(total_span_ms)) >= 0.65
+            and (center_x <= 0.25 or center_x >= 0.75)
+            and (center_y <= 0.25 or center_y >= 0.75)
         ):
             filtered_watermarks += 1
             continue
@@ -552,22 +559,22 @@ def extract_region_annotation(
     orig_h = int(meta.get("height") or 1080)
     duration_ms = int(meta.get("duration_ms") or 0)
 
-    def _fetch_full_frame(ts_ms: int) -> np.ndarray | None:
-        clamped_ms = max(0, ts_ms)
+    def _clamp_timestamp(ts_ms: int) -> int:
         if duration_ms > 0:
-            clamped_ms = min(max(0, duration_ms - 40), clamped_ms)
+            return max(0, min(duration_ms - 40, ts_ms))
+        return max(0, ts_ms)
+
+    def _fetch_full_frame(ts_ms: int) -> np.ndarray | None:
         if frame_fetcher is not None:
-            res = frame_fetcher(clamped_ms)
+            res = frame_fetcher(ts_ms)
             if isinstance(res, tuple):
                 res = res[0]
             return np.asarray(res) if res is not None else None
         from videotrans.ocr._frame_source import frame_at
-        frm, w, h = frame_at(ffmpeg_exe, str(media_path), clamped_ms)
+        frm, w, h = frame_at(ffmpeg_exe, str(media_path), ts_ms)
         return frm if (frm is not None and w > 0 and h > 0) else None
 
-    anchor_ms = max(0, int(round(float(anchor_sec) * 1000.0)))
-    if duration_ms > 0:
-        anchor_ms = min(max(0, duration_ms - 40), anchor_ms)
+    anchor_ms = _clamp_timestamp(int(round(float(anchor_sec) * 1000.0)))
 
     anchor_frame = _fetch_full_frame(anchor_ms)
     if anchor_frame is None:
@@ -618,10 +625,16 @@ def extract_region_annotation(
     anchor_sig = _roi_signature(anchor_crop)
 
     def _matches_anchor(ts_ms: int) -> bool:
-        frm = _fetch_full_frame(ts_ms)
-        if frm is None:
-            return False
-        crp = crop_roi(frm, norm_roi)
+        ts_ms = _clamp_timestamp(ts_ms)
+        if frame_fetcher is not None:
+            crp = crop_roi(_fetch_full_frame(ts_ms), norm_roi)
+        else:
+            from videotrans.ocr._frame_source import frame_at_fast
+
+            crp = frame_at_fast(
+                str(media_path), ts_ms, roi=norm_roi, max_roi_width=cw,
+                ffmpeg_exe=ffmpeg_exe, meta=meta,
+            )
         if crp is None or crp.size == 0:
             return False
         cand_sig = _roi_signature(crp)

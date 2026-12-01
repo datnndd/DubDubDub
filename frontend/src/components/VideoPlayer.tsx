@@ -47,7 +47,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const segments = useDubDubStore((s) => s.segments);
   const annotations = useDubDubStore((s) => s.annotations || []);
   const activeAnnotationId = useDubDubStore((s) => s.activeAnnotationId);
-  const annotationDrawMode = useDubDubStore((s) => Boolean(s.annotationDrawMode));
+  const annotationDrawMode = useDubDubStore((s) => s.currentStep === 4 && s.annotationDrawMode);
   const annotationExcludeRoi = useDubDubStore((s) => s.annotationExcludeRoi || [0, 0.78, 1, 0.22]);
   const setActiveAnnotationId = useDubDubStore((s) => s.setActiveAnnotationId);
   const setAnnotationDrawMode = useDubDubStore((s) => s.setAnnotationDrawMode);
@@ -541,7 +541,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     backgroundColor: hexToRgba(ann.style?.bgColor || '#18181B', ann.style?.bgOpacity ?? 92),
                     color: ann.style?.textColor || '#FFFFFF',
                     fontWeight: ann.style?.bold === false ? 'normal' : 'bold',
-                    fontSize: `clamp(9px, ${Math.max(1.1, (ann.style?.fontSize || 24) / 14)}vh, 22px)`,
+                    fontFamily: ann.style?.fontFamily || 'Arial',
+                    fontSize: (ann.style?.fontSize || 24) * (renderedRect && effVideoH > 0 ? renderedRect.height / effVideoH : 1),
                   }}
                   title={ann.sourceText ? `Source: ${ann.sourceText}` : undefined}
                 >

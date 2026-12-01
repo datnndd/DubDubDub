@@ -415,13 +415,12 @@ def build_task_params(
         "subtitle_style": options.get("subtitleStyle") if isinstance(options.get("subtitleStyle"), dict) else None,
         "annotations": (
             [dict(a) for a in options.get("annotations", []) if isinstance(a, dict)]
-            if (not is_asr_only and isinstance(options.get("annotations"), list))
+            if (job_type == "render" and isinstance(options.get("annotations"), list))
             else None
         ),
         "burn_annotations": (
-            False
-            if is_asr_only
-            else bool(_pick_defined(options, "burnAnnotations", "burn_annotations", default=False))
+            job_type == "render"
+            and bool(_pick_defined(options, "burnAnnotations", "burn_annotations", default=False))
         ),
         "force_recogn": bool(options.get("forceAsr", False)) if is_asr_only else False,
         "clear_cache": job_type not in {"render", "translation"},

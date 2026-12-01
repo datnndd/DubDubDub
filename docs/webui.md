@@ -48,8 +48,13 @@ uv run python webui.py --host 0.0.0.0 --port 7860
   Each preview shows its applied speed. Stage 4 controls the final audio mix.
 - Opening Stage 4 assembles the generated voice previews at their subtitle times.
   The editor plays this track with the video and lets you adjust its volume.
-- The CapCut package contains two subtitle files and the merged voiceover. Use
-  the original video already on your computer when importing into CapCut.
+- In Stage 4, use **Annotations** to scan for on-screen text or draw a region
+  around a label. Edit its timing, text, and style, then translate it separately
+  from the dialogue. Enable **Burn annotations** to include it in the MP4.
+- The CapCut package contains two dialogue subtitle files and the merged
+  voiceover. Projects with annotations also include `annotations.srt` for
+  importing timed text into CapCut and `annotations.ass` for positioned text in
+  Aegisub. Use the original video already on your computer when importing.
 
 Jobs are held in memory and do not resume after the server restarts.
 Uploaded-media identifiers are also in-memory and are validated by the server;

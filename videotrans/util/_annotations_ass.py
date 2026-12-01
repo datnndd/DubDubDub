@@ -114,20 +114,25 @@ def _normalize_annotation_item(raw: Any, index: int) -> dict[str, Any] | None:
     if not (math.isfinite(start_sec) and math.isfinite(end_sec)):
         return None
 
+    default_box = (0.1, 0.1, 0.3, 0.08)
     raw_box = raw.get("box")
+    if isinstance(raw_box, dict):
+        raw_box = (
+            raw_box.get("x", default_box[0]),
+            raw_box.get("y", default_box[1]),
+            raw_box.get("width", raw_box.get("w", default_box[2])),
+            raw_box.get("height", raw_box.get("h", default_box[3])),
+        )
+    box = default_box
     if isinstance(raw_box, (list, tuple)) and len(raw_box) == 4:
         try:
-            bx, by, bw, bh = [float(v) for v in raw_box]
-        except (TypeError, ValueError):
-            bx, by, bw, bh = 0.1, 0.1, 0.3, 0.08
-    elif isinstance(raw_box, dict):
-        bx = float(raw_box.get("x") or 0.1)
-        by = float(raw_box.get("y") or 0.1)
-        bw = float(raw_box.get("width") or raw_box.get("w") or 0.3)
-        bh = float(raw_box.get("height") or raw_box.get("h") or 0.08)
-    else:
-        bx, by, bw, bh = 0.1, 0.1, 0.3, 0.08
+            coords = tuple(float(v) for v in raw_box)
+            if all(math.isfinite(v) for v in coords):
+                box = coords
+        except (TypeError, ValueError, OverflowError):
+            pass
 
+    bx, by, bw, bh = box
     bx = max(0.0, min(0.99, bx))
     by = max(0.0, min(0.99, by))
     bw = max(0.01, min(1.0 - bx, bw))

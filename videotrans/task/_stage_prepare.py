@@ -39,7 +39,12 @@ class PrepareMixin:
             raise VideoTransError(
                 tr('The video file {} does not contain valid video data and cannot be processed.', self.cfg.name))
 
-        if audio_stream_len < 1 and not vail_file(self.cfg.source_sub) and not is_video_ocr:
+        if (
+            audio_stream_len < 1
+            and not vail_file(self.cfg.source_sub)
+            and not is_video_ocr
+            and not getattr(self.cfg, "has_burn_annotations", False)
+        ):
             raise VideoTransError(
                 tr('There is no valid audio in the file {} and it cannot be processed. Please play it manually to confirm that there is sound.',
                    self.cfg.name))

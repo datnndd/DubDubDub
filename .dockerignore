@@ -26,3 +26,6 @@ tmp
 *.db
 *.db-wal
 *.db-shm
+
+# Standalone n8n automation suite (separate VPS pipeline)
+n8n

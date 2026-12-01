@@ -206,6 +206,10 @@ class TaskCfgVTT(TaskCfgSTT, TaskCfgTTS, TaskCfgSTS):
     burn_annotations: bool = False  # Whether to burn Stage 4 annotations into rendered video
     batch:bool=False  # Batch translation mode or single video translation mode
     batch_size:int=0  # 0=concurrent batch mode, >0 n items per batch
+
+    @property
+    def has_burn_annotations(self) -> bool:
+        return bool(self.burn_annotations and self.annotations and self.subtitle_type in (1, 3))
     
     def __repr__(self):
         _msg=[]

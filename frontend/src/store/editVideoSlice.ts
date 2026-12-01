@@ -87,14 +87,10 @@ export function buildRenderRequest(state: any) {
       thumbnailId: state.editVideo.thumbnail?.id,
       ...(state.autoFitVoiceSpeed !== undefined ? { autoFitVoiceSpeed: state.autoFitVoiceSpeed } : {}),
       ...(state.maxSpeedRate !== undefined ? { maxSpeedRate: state.maxSpeedRate } : {}),
-      ...(hasAnnotations ? { annotations: state.annotations } : {}),
-      ...(hasAnnotations || state.editVideo?.burnAnnotations !== undefined
-        ? (hasAnnotations
-            ? { burnAnnotations: state.editVideo?.burnAnnotations ?? true }
-            : state.editVideo?.burnAnnotations !== undefined && state.annotations !== undefined
-            ? { burnAnnotations: Boolean(state.editVideo.burnAnnotations) }
-            : {})
-        : {}),
+      ...(hasAnnotations ? {
+        annotations: state.annotations,
+        burnAnnotations: state.editVideo.burnAnnotations ?? true,
+      } : {}),
     },
   };
 }
@@ -106,8 +102,8 @@ export interface EditVideoSlice {
   annotations: AnnotationItem[];
   activeAnnotationId: string | null;
   annotationDrawMode: boolean;
-  annotationScanning: boolean;
-  annotationTranslating: boolean;
+  annotationScanRequest: symbol | null;
+  annotationTranslationRequest: symbol | null;
   annotationStatusMessage: string | null;
   annotationExcludeRoi: [number, number, number, number];
   filterStaticWatermarks: boolean;
@@ -138,6 +134,11 @@ export interface EditVideoSlice {
   translateAnnotations: (ids?: string[]) => Promise<void>;
 }
 
+function isCurrentAnnotationRequest(current: any, initial: any) {
+  return current.activeProjectId === initial.activeProjectId
+    && current.backend?.mediaId === initial.backend?.mediaId;
+}
+
 export const createEditVideoSlice: StateCreator<any, [], [], EditVideoSlice> = (set, get) => ({
   subtitleStyles: { ...DEFAULT_SUBTITLE_STYLES },
   editVideo: { ...DEFAULT_EDIT_VIDEO },
@@ -145,8 +146,8 @@ export const createEditVideoSlice: StateCreator<any, [], [], EditVideoSlice> = (
   annotations: [],
   activeAnnotationId: null,
   annotationDrawMode: false,
-  annotationScanning: false,
-  annotationTranslating: false,
+  annotationScanRequest: null,
+  annotationTranslationRequest: null,
   annotationStatusMessage: null,
   annotationExcludeRoi: [...DEFAULT_ANNOTATION_EXCLUDE_ROI],
   filterStaticWatermarks: true,
@@ -369,6 +370,7 @@ export const createEditVideoSlice: StateCreator<any, [], [], EditVideoSlice> = (
 
   scanVideoAnnotations: async () => {
     const state = get();
+    if (state.annotationScanRequest || state.resettingStage) return;
     const mediaId = state.backend?.mediaId;
     if (!mediaId) {
       set((s: any) => ({
@@ -377,8 +379,10 @@ export const createEditVideoSlice: StateCreator<any, [], [], EditVideoSlice> = (
       return;
     }
 
+    const request = Symbol();
+    const isCurrent = () => get().annotationScanRequest === request && isCurrentAnnotationRequest(get(), state);
     set((s: any) => ({
-      annotationScanning: true,
+      annotationScanRequest: request,
       annotationStatusMessage: 'Scanning frames for on-screen callouts…',
       editVideo: { ...s.editVideo, error: null },
     }));
@@ -393,10 +397,9 @@ export const createEditVideoSlice: StateCreator<any, [], [], EditVideoSlice> = (
         filterStatic: state.filterStaticWatermarks,
       });
 
+      if (!isCurrent()) return;
       const incoming = Array.isArray(resp?.annotations) ? resp.annotations : [];
-      const existing: AnnotationItem[] = state.annotations || [];
-      // Keep manual annotations that do not overlap newly scanned items
-      const merged: AnnotationItem[] = [...existing];
+      const merged: AnnotationItem[] = [...get().annotations];
       let addedCount = 0;
       incoming.forEach((rawItem, idx) => {
         const norm = normalizeAnnotationRecord(
@@ -420,8 +423,8 @@ export const createEditVideoSlice: StateCreator<any, [], [], EditVideoSlice> = (
       const wmNote = resp?.filteredWatermarks ? ` (${resp.filteredWatermarks} static watermark(s) filtered)` : '';
       set({
         annotations: merged,
-        activeAnnotationId: merged[0]?.id || null,
-        annotationScanning: false,
+        activeAnnotationId: get().activeAnnotationId ?? merged[0]?.id ?? null,
+        annotationScanRequest: null,
         annotationStatusMessage:
           addedCount > 0
             ? `Detected ${addedCount} on-screen annotation${addedCount === 1 ? '' : 's'}${wmNote}.`
@@ -429,9 +432,10 @@ export const createEditVideoSlice: StateCreator<any, [], [], EditVideoSlice> = (
       });
       get().triggerAutosave();
     } catch (err: any) {
+      if (!isCurrent()) return;
       const msg = err?.message || 'Annotation scan failed';
       set((s: any) => ({
-        annotationScanning: false,
+        annotationScanRequest: null,
         annotationStatusMessage: null,
         editVideo: { ...s.editVideo, error: msg },
       }));
@@ -440,6 +444,7 @@ export const createEditVideoSlice: StateCreator<any, [], [], EditVideoSlice> = (
 
   extractAnnotationFromRoi: async (roi: [number, number, number, number], anchorSec?: number) => {
     const state = get();
+    if (state.annotationScanRequest || state.resettingStage) return;
     const mediaId = state.backend?.mediaId;
     const playhead = anchorSec ?? state.playback?.currentTime ?? 0;
 
@@ -450,8 +455,10 @@ export const createEditVideoSlice: StateCreator<any, [], [], EditVideoSlice> = (
       return;
     }
 
+    const request = Symbol();
+    const isCurrent = () => get().annotationScanRequest === request && isCurrentAnnotationRequest(get(), state);
     set((s: any) => ({
-      annotationScanning: true,
+      annotationScanRequest: request,
       annotationStatusMessage: 'Reading drawn region & detecting time span…',
       editVideo: { ...s.editVideo, error: null, activeTab: 'annotations' },
     }));
@@ -466,7 +473,8 @@ export const createEditVideoSlice: StateCreator<any, [], [], EditVideoSlice> = (
         maxSpanSec: 15.0,
       });
 
-      const currentList: AnnotationItem[] = get().annotations || [];
+      if (!isCurrent()) return;
+      const currentList: AnnotationItem[] = get().annotations;
       const uniqueId = `ann_${Date.now().toString(36)}_${currentList.length + 1}`;
       const newAnn = normalizeAnnotationRecord(
         {
@@ -483,7 +491,7 @@ export const createEditVideoSlice: StateCreator<any, [], [], EditVideoSlice> = (
       set({
         annotations: nextList,
         activeAnnotationId: newAnn.id,
-        annotationScanning: false,
+        annotationScanRequest: null,
         annotationDrawMode: false,
         annotationStatusMessage: newAnn.sourceText
           ? `Captured "${newAnn.sourceText.slice(0, 36)}" (${newAnn.startSec.toFixed(1)}s–${newAnn.endSec.toFixed(1)}s)`
@@ -491,9 +499,10 @@ export const createEditVideoSlice: StateCreator<any, [], [], EditVideoSlice> = (
       });
       get().triggerAutosave();
     } catch (err: any) {
+      if (!isCurrent()) return;
       const msg = err?.message || 'Region OCR failed';
       set((s: any) => ({
-        annotationScanning: false,
+        annotationScanRequest: null,
         annotationStatusMessage: null,
         editVideo: { ...s.editVideo, error: msg },
       }));
@@ -583,6 +592,8 @@ export const createEditVideoSlice: StateCreator<any, [], [], EditVideoSlice> = (
     set({
       annotations: [],
       activeAnnotationId: null,
+      annotationScanRequest: null,
+      annotationTranslationRequest: null,
       annotationStatusMessage: null,
     });
     get().triggerAutosave();
@@ -590,6 +601,7 @@ export const createEditVideoSlice: StateCreator<any, [], [], EditVideoSlice> = (
 
   translateAnnotations: async (ids?: string[]) => {
     const state = get();
+    if (state.annotationTranslationRequest || state.resettingStage) return;
     const list: AnnotationItem[] = state.annotations || [];
     const idSet = ids && ids.length ? new Set(ids) : null;
     const targets = list.filter(
@@ -600,8 +612,10 @@ export const createEditVideoSlice: StateCreator<any, [], [], EditVideoSlice> = (
       return;
     }
 
+    const request = Symbol();
+    const isCurrent = () => get().annotationTranslationRequest === request && isCurrentAnnotationRequest(get(), state);
     set((s: any) => ({
-      annotationTranslating: true,
+      annotationTranslationRequest: request,
       annotationStatusMessage: `Translating ${targets.length} annotation${targets.length === 1 ? '' : 's'}…`,
       editVideo: { ...s.editVideo, error: null },
     }));
@@ -621,34 +635,36 @@ export const createEditVideoSlice: StateCreator<any, [], [], EditVideoSlice> = (
         sourceLanguage,
         targetLanguage,
         translateType,
-        translationMode: 'text',
-        projectId: state.activeProjectId || undefined,
+        translationMode: 'line',
         mediaId: state.backend?.mediaId || undefined,
       });
 
+      if (!isCurrent()) return;
       const returned = Array.isArray(resp?.segments) ? resp.segments : [];
-      const byAnnId = new Map<string, string>();
-      targets.forEach((orig, idx) => {
-        const match =
-          returned.find((r: any) => r?.annotationId === orig.id) || returned[idx];
-        const translated = String(match?.targetText ?? match?.text ?? '').trim();
-        if (translated) {
-          byAnnId.set(orig.id, translated);
-        }
+      const translatedById = new Map(returned.map((item) => [item?.annotationId, item]));
+      const originalsById = new Map(targets.map((item) => [item.id, item]));
+      let applied = 0;
+      const annotations = (get().annotations as AnnotationItem[]).map((item) => {
+        const original = originalsById.get(item.id);
+        if (!original || item.sourceText !== original.sourceText || item.targetText !== original.targetText) return item;
+        const match = translatedById.get(item.id);
+        const text = String(match?.targetText ?? match?.text ?? '').trim();
+        if (!text) return item;
+        applied += 1;
+        return { ...item, targetText: text };
       });
 
-      set((s: any) => ({
-        annotations: (s.annotations || []).map((item: AnnotationItem) =>
-          byAnnId.has(item.id) ? { ...item, targetText: byAnnId.get(item.id)! } : item
-        ),
-        annotationTranslating: false,
-        annotationStatusMessage: `Translated ${byAnnId.size} of ${targets.length} annotation${targets.length === 1 ? '' : 's'}.`,
-      }));
-      get().triggerAutosave();
+      set({
+        annotations,
+        annotationTranslationRequest: null,
+        annotationStatusMessage: `Translated ${applied} of ${targets.length} annotation${targets.length === 1 ? '' : 's'}.`,
+      });
+      if (applied) get().triggerAutosave();
     } catch (err: any) {
+      if (!isCurrent()) return;
       const msg = err?.message || 'Annotation translation failed';
       set((s: any) => ({
-        annotationTranslating: false,
+        annotationTranslationRequest: null,
         annotationStatusMessage: null,
         editVideo: { ...s.editVideo, error: msg },
       }));

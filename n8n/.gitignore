@@ -1,0 +1,11 @@
+# Local secrets & VPS runtime mounts
+.env
+.env.*
+!.env.example
+setup/files/
+
+# Video processing runtime artifacts
+code/src/config_video.json
+code/src/out.mp4
+code/src/temp_audio_chunks/
+*.pcm

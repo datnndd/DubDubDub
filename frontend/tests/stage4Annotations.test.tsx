@@ -61,8 +61,8 @@ beforeEach(() => {
     annotations: [],
     activeAnnotationId: null,
     annotationDrawMode: false,
-    annotationScanning: false,
-    annotationTranslating: false,
+    annotationScanRequest: null,
+    annotationTranslationRequest: null,
     annotationStatusMessage: null,
     editVideo: {
       audioMix: { original: 0, dubbed: 100, background: 30 },
@@ -123,6 +123,8 @@ describe('Stage 4 On-Screen Annotations Suite', () => {
       }
       if (url.includes('/api/translate')) {
         const body = JSON.parse(String(init?.body || '{}'));
+        expect(body).not.toHaveProperty('projectId');
+        expect(body.translationMode).toBe('line');
         return new Response(
           JSON.stringify({
             ok: true,
@@ -153,9 +155,37 @@ describe('Stage 4 On-Screen Annotations Suite', () => {
     const renderReq = buildRenderRequest(useDubDubStore.getState());
     expect(renderReq.options.annotations?.length).toBe(1);
     expect(renderReq.options.burnAnnotations).toBe(true);
+    await useDubDubStore.getState().triggerAutosave(true);
   });
 
-  test('Stage4EditVideo, VideoPlayer, and CapCutExportModal render positioned annotations and 5-file bundle', () => {
+  test('a pending scan preserves edits and is discarded when its project changes', async () => {
+    const store = useDubDubStore;
+    let resolveScan!: (response: Response) => void;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      if (String(input).includes('/api/ocr/annotations/scan')) {
+        return new Promise<Response>((resolve) => { resolveScan = resolve; });
+      }
+      return Response.json({ ok: true });
+    }) as typeof fetch;
+
+    const scan = store.getState().scanVideoAnnotations();
+    store.getState().addManualAnnotation(2);
+    const manual = store.getState().annotations[0];
+    resolveScan(Response.json({ annotations: [{ sourceText: 'Label', startSec: 0, endSec: 1 }] }));
+    await scan;
+    expect(store.getState().annotations).toContain(manual);
+    expect(store.getState().annotations.length).toBe(2);
+
+    const staleScan = store.getState().scanVideoAnnotations();
+    store.setState({ activeProjectId: 'other-project', annotationScanRequest: null, annotations: [] });
+    resolveScan(Response.json({ annotations: [{ sourceText: 'Old project' }] }));
+    await staleScan;
+    expect(store.getState().annotations).toEqual([]);
+    await store.getState().triggerAutosave(true);
+  });
+
+  test('Stage4EditVideo, VideoPlayer, and CapCutExportModal render positioned annotations and 5-file bundle', async () => {
+    globalThis.fetch = (async () => Response.json({ ok: true })) as typeof fetch;
     useDubDubStore.getState().addManualAnnotation(1.5);
     const annId = useDubDubStore.getState().annotations[0].id;
     useDubDubStore.getState().updateAnnotation(annId, {
@@ -184,5 +214,6 @@ describe('Stage 4 On-Screen Annotations Suite', () => {
     expect(assContent).toContain('PlayResX: 1920');
     expect(assContent).toContain('Chuẩn chống nước IP68');
     expect(assContent).toContain('\\an5\\pos(');
+    await useDubDubStore.getState().triggerAutosave(true);
   });
 });

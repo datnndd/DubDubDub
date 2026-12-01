@@ -360,8 +360,8 @@ export const createProjectSlice: StateCreator<any, [], [], ProjectSlice> = (set,
         annotations: normalizedAnnotations,
         activeAnnotationId: normalizedAnnotations[0]?.id || null,
         annotationDrawMode: false,
-        annotationScanning: false,
-        annotationTranslating: false,
+        annotationScanRequest: null,
+        annotationTranslationRequest: null,
         annotationStatusMessage: null,
         ocrCrop: { active: false, segmentId: null, roi: stateData?.ocrCrop?.roi || [0.05, 0.75, 0.9, 0.2], loading: false, error: null },
         subtitleSource: stateData?.subtitleSource === 'video_ocr' ? 'video_ocr' : 'audio_asr',
@@ -735,7 +735,13 @@ export const createProjectSlice: StateCreator<any, [], [], ProjectSlice> = (set,
   resetStage: async (stage: number) => {
     const id = get().activeProjectId;
     if (!id || stage < 1 || stage > 4) return;
-    set({ resettingStage: true });
+    set({
+      resettingStage: true,
+      annotationDrawMode: false,
+      annotationScanRequest: null,
+      annotationTranslationRequest: null,
+      annotationStatusMessage: null,
+    });
     try {
       await pendingProjectSave;
       await resetProjectStage(id, stage);

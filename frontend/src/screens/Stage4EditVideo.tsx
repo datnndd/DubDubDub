@@ -50,8 +50,8 @@ export const Stage4EditVideo: React.FC = () => {
   const annotations = useDubDubStore((s) => s.annotations || []);
   const activeAnnotationId = useDubDubStore((s) => s.activeAnnotationId);
   const annotationDrawMode = useDubDubStore((s) => Boolean(s.annotationDrawMode));
-  const annotationScanning = useDubDubStore((s) => Boolean(s.annotationScanning));
-  const annotationTranslating = useDubDubStore((s) => Boolean(s.annotationTranslating));
+  const annotationScanning = useDubDubStore((s) => Boolean(s.annotationScanRequest));
+  const annotationTranslating = useDubDubStore((s) => Boolean(s.annotationTranslationRequest));
   const annotationStatusMessage = useDubDubStore((s) => s.annotationStatusMessage);
   const filterStaticWatermarks = useDubDubStore((s) => s.filterStaticWatermarks ?? true);
   const setActiveAnnotationId = useDubDubStore((s) => s.setActiveAnnotationId);

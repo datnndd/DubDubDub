@@ -202,6 +202,10 @@ export const createPrepareSlice: StateCreator<any, [], [], PrepareSlice> = (set,
     set((state: any) => ({
       selectedFile: file,
       mediaSelectionVersion: version,
+      annotationDrawMode: false,
+      annotationScanRequest: null,
+      annotationTranslationRequest: null,
+      annotationStatusMessage: null,
       ocrRoiConfirmed: false,
       stage1OcrTest: { loading: false, error: null, text: null },
       backend: {

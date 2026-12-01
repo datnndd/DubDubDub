@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import zipfile
 from pathlib import Path
 
@@ -13,7 +14,8 @@ from fastapi.testclient import TestClient
 from videotrans.api.app import create_app
 from videotrans.api import task_params as task_params_module
 from videotrans.api.task_params import build_task_params
-from videotrans.core import project_store
+from videotrans.configure.config import FFMPEG_BIN, app_cfg, settings
+from videotrans.core import db, project_store
 from videotrans.core.media_store import MediaRecord, MediaStore
 from videotrans.core.stage_reset import reset_project_stage
 from videotrans.ocr._annotations import (
@@ -23,6 +25,7 @@ from videotrans.ocr._annotations import (
     scan_video_annotations,
 )
 from videotrans.ocr._types import OcrLine, OcrResult
+from videotrans.task import orchestrator
 from videotrans.task.taskcfg import InputFile
 from videotrans.util._annotations_ass import (
     append_annotations_to_ass,
@@ -115,6 +118,30 @@ def test_scan_video_annotations_tracks_spans_and_filters_persistent_watermark():
     assert ann["endSec"] == 3.0
 
 
+def test_static_frames_keep_visible_labels_without_extending_disappeared_callouts():
+    title = OcrLine("Battery Life", 0.98, (220, 130, 160, 32))
+    callout = OcrLine("Limited offer", 0.98, (30, 20, 120, 24))
+    provider = _FakeOcrProvider({1: [title, callout], 2: [title]})
+    visible = np.full((360, 640, 3), 1, dtype=np.uint8)
+    later = np.full((360, 640, 3), 2, dtype=np.uint8)
+    later[:80, :220] = 200
+    later[0, 0, 0] = 2
+
+    result = scan_video_annotations(
+        "dummy.mp4",
+        frames=[(0, visible), *((ts, later) for ts in range(1000, 6000, 1000))],
+        provider_obj=provider,
+        video_meta={"width": 640, "height": 360, "duration_ms": 6000},
+    )
+
+    assert result["ocrCalls"] == 2
+    assert result["filteredWatermarks"] == 0
+    assert {ann["sourceText"]: ann["endSec"] for ann in result["annotations"]} == {
+        "Limited offer": 1.0,
+        "Battery Life": 6.0,
+    }
+
+
 def test_extract_region_annotation_probes_backward_and_forward_span():
     def _frame_at(ts_ms: int) -> np.ndarray:
         frm = np.full((360, 640, 3), 220, dtype=np.uint8)
@@ -195,7 +222,48 @@ def test_annotations_srt_and_ass_generation_and_append(tmp_path):
     assert "Pin siêu trâu" in merged
 
 
+@pytest.mark.parametrize("has_dialogue,burn", [(False, True), (True, True), (True, False)])
+def test_render_annotations_on_silent_video(tmp_path, monkeypatch, has_dialogue, burn):
+    monkeypatch.setattr(orchestrator, "TEMP_DIR", tmp_path)
+    monkeypatch.setattr(app_cfg, "video_codec", "libx264")
+    monkeypatch.setitem(settings, "force_lib", True)
+    monkeypatch.setitem(settings, "out_video_ext", ".mp4")
+    video = tmp_path / "silent.mp4"
+    subprocess.run([
+        FFMPEG_BIN, "-v", "error", "-f", "lavfi", "-i", "color=blue:s=320x240:r=10:d=2",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", str(video),
+    ], check=True)
+
+    segments = [{"id": 1, "startSec": 0.4, "endSec": 1.4, "targetText": "Dialogue"}] if has_dialogue else []
+    params = build_task_params(video, {
+        "sourceLanguage": "en",
+        "targetLanguage": "vi",
+        "voiceRole": "No" if has_dialogue else "en-US-AriaNeural",
+        "segments": segments,
+        "annotations": [{
+            "startSec": 0.4, "endSec": 1.4, "box": [0.1, 0.1, 0.5, 0.2],
+            "targetText": "Nhãn đã dịch", "style": {"bgColor": "#FF0000", "bgOpacity": 100},
+        }],
+        "burnAnnotations": burn,
+    }, job_type="render")
+    params.update(cache_folder=str(tmp_path / "cache"), target_dir=str(tmp_path / "out"))
+    events = []
+    result = orchestrator.run(orchestrator.TaskRequest(params), events.append)
+    assert result.status == orchestrator.TaskStatus.SUCCEEDED, result.failure
+    started = {e.stage for e in events if e.kind == orchestrator.EventKind.STAGE_STARTED}
+    assert started.isdisjoint({"recogn", "trans", "dubbing"})
+
+    output = next(p for p in result.outputs if p.suffix == ".mp4")
+    pixels = subprocess.check_output([
+        FFMPEG_BIN, "-v", "error", "-ss", "0.8", "-i", str(output),
+        "-vf", "crop=2:2:40:36", "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+    ])
+    red, _, blue = pixels[:3]
+    assert red - blue > 100 if burn else blue - red > 100
+
+
 def test_fastapi_annotation_routes_capcut_bundle_render_params_and_reset(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "_current_db_path", tmp_path / "projects.db")
     monkeypatch.setattr(project_store, "DEFAULT_PROJECTS_DIR", tmp_path / "projects")
     monkeypatch.setattr(project_store, "get_projects_root", lambda: tmp_path / "projects")
 
@@ -257,6 +325,7 @@ def test_fastapi_annotation_routes_capcut_bundle_render_params_and_reset(tmp_pat
         name="Annotation Export Test",
         media_id="media_ann_1",
         duration=5.0,
+        stage=4,
         state={
             "currentStep": 4,
             "project": {"resolution": "1280x720"},
@@ -268,6 +337,17 @@ def test_fastapi_annotation_routes_capcut_bundle_render_params_and_reset(tmp_pat
     )
     pid = proj["id"]
 
+    # Annotation translation uses the text-only request and leaves the dialogue in SQLite intact.
+    translation = client.post("/api/translate", json={
+        "mediaId": "media_ann_1", "sourceLanguage": "en", "targetLanguage": "en",
+        "translationMode": "line", "segments": [{"id": 1, "annotationId": "ann_1", "sourceText": "Callout"}],
+    })
+    assert translation.status_code == 200, translation.text
+    assert translation.json()["segments"][0]["annotationId"] == "ann_1"
+    saved = project_store.get_project(pid)
+    assert saved["stage"] == 4
+    assert saved["state"]["segments"] == proj["state"]["segments"]
+
     srt_dl = client.get(f"/api/projects/{pid}/export-capcut/annotations.srt")
     assert srt_dl.status_code == 200
     assert "Nhãn đã dịch" in srt_dl.text
@@ -277,6 +357,8 @@ def test_fastapi_annotation_routes_capcut_bundle_render_params_and_reset(tmp_pat
     assert "PlayResX: 1280" in ass_dl.text
     assert "PlayResY: 720" in ass_dl.text
     assert "Nhãn đã dịch" in ass_dl.text
+    exports = project_store.get_project_dir(pid) / "exports"
+    assert {path.name for path in exports.iterdir()} == {"annotations.srt", "annotations.ass"}
 
     zip_dl = client.get(f"/api/projects/{pid}/export-capcut/bundle.zip")
     assert zip_dl.status_code == 200

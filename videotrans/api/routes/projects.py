@@ -660,7 +660,7 @@ def _create_fallback_wav(path: Path, duration_sec: float = 1.0) -> None:
             remaining -= take
 
 
-def _prepare_capcut_assets(project_id: str) -> dict[str, Path]:
+def _prepare_capcut_assets(project_id: str, *, annotation_asset: str | None = None) -> dict[str, Path]:
     project = get_project(project_id)
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
@@ -679,9 +679,6 @@ def _prepare_capcut_assets(project_id: str) -> dict[str, Path]:
     exports_dir.mkdir(parents=True, exist_ok=True)
 
     state = project.get("state") or {}
-    segments = state.get("segments") or []
-    if not isinstance(segments, list):
-        raise HTTPException(status_code=400, detail="Invalid project segments")
     annotations = state.get("annotations") if isinstance(state.get("annotations"), list) else []
 
     ann_w, ann_h = 1920, 1080
@@ -689,10 +686,11 @@ def _prepare_capcut_assets(project_id: str) -> dict[str, Path]:
     m_res = re.search(r"(\d{2,5})\s*[xX×]\s*(\d{2,5})", res_str)
     if m_res:
         ann_w, ann_h = int(m_res.group(1)), int(m_res.group(2))
-    elif project.get("media_path") and Path(str(project.get("media_path"))).is_file():
+    elif annotations and annotation_asset != "annotations.srt" and project.get("media_path") and Path(str(project.get("media_path"))).is_file():
         try:
+            from videotrans.configure.config import FFMPEG_BIN
             from videotrans.ocr._frame_source import probe_video_meta
-            meta = probe_video_meta(str(project.get("media_path")))
+            meta = probe_video_meta(str(project["media_path"]), FFMPEG_BIN)
             if int(meta.get("width") or 0) > 0 and int(meta.get("height") or 0) > 0:
                 ann_w, ann_h = int(meta["width"]), int(meta["height"])
         except Exception:
@@ -700,6 +698,22 @@ def _prepare_capcut_assets(project_id: str) -> dict[str, Path]:
 
     from videotrans.util._annotations_ass import build_annotations_ass, build_annotations_srt
 
+    annotations_srt_path = exports_dir / f"{prefix}annotations.srt"
+    annotations_ass_path = exports_dir / f"{prefix}annotations.ass"
+    annotations_srt_content = ""
+    if annotation_asset != "annotations.ass":
+        annotations_srt_content = build_annotations_srt(annotations)
+        annotations_srt_path.write_text(annotations_srt_content, encoding="utf-8")
+    if annotation_asset != "annotations.srt":
+        annotations_ass_path.write_text(build_annotations_ass(annotations, width=ann_w, height=ann_h), encoding="utf-8")
+
+    annotation_paths = {"annotations.srt": annotations_srt_path, "annotations.ass": annotations_ass_path}
+    if annotation_asset:
+        return {annotation_asset: annotation_paths[annotation_asset]}
+
+    segments = state.get("segments") or []
+    if not isinstance(segments, list):
+        raise HTTPException(status_code=400, detail="Invalid project segments")
     try:
         # 1. subtitles_edited.srt
         edited_srt_path = exports_dir / f"{prefix}subtitles_edited.srt"
@@ -710,15 +724,6 @@ def _prepare_capcut_assets(project_id: str) -> dict[str, Path]:
         target_srt_path = exports_dir / f"{prefix}subtitles_target.srt"
         target_content = _build_srt(segments, field="rawTranslation" if any(isinstance(s, dict) and "rawTranslation" in s for s in segments) else "targetText")
         target_srt_path.write_text(target_content, encoding="utf-8")
-
-        # 3. annotations.srt & annotations.ass (on-screen annotations for CapCut & Aegisub)
-        annotations_srt_path = exports_dir / f"{prefix}annotations.srt"
-        annotations_srt_content = build_annotations_srt(annotations, field="targetText")
-        annotations_srt_path.write_text(annotations_srt_content, encoding="utf-8")
-
-        annotations_ass_path = exports_dir / f"{prefix}annotations.ass"
-        annotations_ass_content = build_annotations_ass(annotations, width=ann_w, height=ann_h)
-        annotations_ass_path.write_text(annotations_ass_content, encoding="utf-8")
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=f"Invalid segment timestamp: {exc}") from exc
 
@@ -767,8 +772,7 @@ def _prepare_capcut_assets(project_id: str) -> dict[str, Path]:
     return {
         "subtitles_edited.srt": edited_srt_path,
         "subtitles_target.srt": target_srt_path,
-        "annotations.srt": annotations_srt_path,
-        "annotations.ass": annotations_ass_path,
+        **annotation_paths,
         "voiceover_merged.wav": voiceover_path,
         "bundle.zip": zip_path,
     }
@@ -779,6 +783,10 @@ async def get_capcut_asset_handler(project_id: str, asset_name: str):
     clean_name = asset_name.lower().strip()
     if clean_name in {"video.mp4", "video"}:
         raise HTTPException(status_code=404, detail=f"Unknown asset {asset_name}")
+    if clean_name in {"annotations.srt", "onscreen.srt", "annotations.ass", "onscreen.ass"}:
+        annotation_asset = f"annotations.{clean_name.rsplit('.', 1)[-1]}"
+        target = _prepare_capcut_assets(project_id, annotation_asset=annotation_asset)[annotation_asset]
+        return FileResponse(target, filename=target.name, media_type="text/plain; charset=utf-8")
     assets = _prepare_capcut_assets(project_id)
     if clean_name in {"subtitles_edited.srt", "edited.srt"}:
         target = assets["subtitles_edited.srt"]
@@ -786,14 +794,6 @@ async def get_capcut_asset_handler(project_id: str, asset_name: str):
         download_name = target.name
     elif clean_name in {"subtitles_target.srt", "target.srt"}:
         target = assets["subtitles_target.srt"]
-        media_type = "text/plain; charset=utf-8"
-        download_name = target.name
-    elif clean_name in {"annotations.srt", "onscreen.srt"}:
-        target = assets["annotations.srt"]
-        media_type = "text/plain; charset=utf-8"
-        download_name = target.name
-    elif clean_name in {"annotations.ass", "onscreen.ass"}:
-        target = assets["annotations.ass"]
         media_type = "text/plain; charset=utf-8"
         download_name = target.name
     elif clean_name in {"voiceover_merged.wav", "audio.wav", "audio"}:

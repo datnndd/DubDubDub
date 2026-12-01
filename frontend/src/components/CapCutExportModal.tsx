@@ -68,30 +68,44 @@ export const CapCutExportModal: React.FC = () => {
   const annotations = useDubDubStore((s) => s.annotations || []);
   const project = useDubDubStore((s) => s.project);
   const activeProjectId = useDubDubStore((s) => s.activeProjectId);
+  const triggerAutosave = useDubDubStore((s) => s.triggerAutosave);
 
   const [downloadingZip, setDownloadingZip] = useState(false);
   const [folderStatus, setFolderStatus] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
 
   if (!isOpen) return null;
 
-  const hasAnnotations = annotations.some((a) =>
-    Boolean((a?.targetText || a?.sourceText || '').trim())
-  );
+  const exportAnnotations = annotations.filter((a) => a.targetText.trim() || a.sourceText.trim());
+  const hasAnnotations = exportAnnotations.length > 0;
   const parsedRes = /^(\d{2,5})\s*[xX×]\s*(\d{2,5})/.exec(String(project?.resolution || ''));
   const exportWidth = parsedRes ? Number(parsedRes[1]) : 1920;
   const exportHeight = parsedRes ? Number(parsedRes[2]) : 1080;
 
+  const downloadSavedAsset = async (asset: string) => {
+    if (!activeProjectId) return;
+    setDownloadError(null);
+    try {
+      await triggerAutosave(true);
+      if (useDubDubStore.getState().activeProjectId === activeProjectId) {
+        window.location.href = `/api/projects/${encodeURIComponent(activeProjectId)}/export-capcut/${asset}`;
+      }
+    } catch {
+      setDownloadError('Could not save project edits before export. Please retry.');
+    }
+  };
+
   const handleDownloadAnnotationsSrt = () => {
-    const srt = generateSrtContent(annotations, 'targetText');
+    if (activeProjectId) return downloadSavedAsset('annotations.srt');
+    const srt = generateSrtContent(
+      exportAnnotations.sort((a, b) => a.startSec - b.startSec || a.box[1] - b.box[1] || a.box[0] - b.box[0])
+    );
     triggerBlobDownload(srt, 'annotations.srt');
   };
 
   const handleDownloadAnnotationsAss = () => {
-    if (activeProjectId) {
-      window.open(`/api/projects/${activeProjectId}/export-capcut/annotations.ass`, '_blank');
-      return;
-    }
-    const ass = generateAnnotationsAssContent(annotations, exportWidth, exportHeight);
+    if (activeProjectId) return downloadSavedAsset('annotations.ass');
+    const ass = generateAnnotationsAssContent(exportAnnotations, exportWidth, exportHeight);
     triggerBlobDownload(ass, 'annotations.ass');
   };
 
@@ -122,12 +136,16 @@ export const CapCutExportModal: React.FC = () => {
     setDownloadingZip(true);
     try {
       if (activeProjectId) {
-        window.location.href = `/api/projects/${activeProjectId}/export-capcut/bundle.zip`;
+        await downloadSavedAsset('bundle.zip');
       } else {
         // Fallback: download individual assets sequentially
         handleDownloadEditedSrt();
         setTimeout(handleDownloadTargetSrt, 300);
         setTimeout(handleDownloadAudio, 600);
+        if (hasAnnotations) {
+          setTimeout(handleDownloadAnnotationsSrt, 900);
+          setTimeout(handleDownloadAnnotationsAss, 1200);
+        }
       }
     } catch (err) {
       console.warn('ZIP download failed, downloading individual files:', err);
@@ -205,6 +223,7 @@ export const CapCutExportModal: React.FC = () => {
 
         {/* Content Body */}
         <div className="p-6 overflow-y-auto space-y-6 flex-1">
+          {downloadError && <p role="alert" className="text-xs text-red-700">{downloadError}</p>}
           {/* Workflow Steps Card */}
           <div className="p-4 rounded-xl border border-amber-200/80 bg-amber-50/40 space-y-3">
             <h3 className="text-xs font-bold text-stone-900 uppercase tracking-wider flex items-center gap-1.5">

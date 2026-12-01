@@ -233,11 +233,7 @@ def run(
             cancellation_token=token,
         )
         reused_merged_dub = False
-        has_burn_annotations = bool(
-            getattr(task.cfg, "burn_annotations", False)
-            and getattr(task.cfg, "annotations", None)
-        )
-        if task.cfg.subtitles or has_burn_annotations:
+        if task.cfg.subtitles or task.cfg.has_burn_annotations:
             # Stage 4 is authoritative for edited text/timing. Reuse the prepared
             # media/cache and enter the existing dubbing/assembly stages directly.
             task.cfg.clear_cache = False
@@ -251,10 +247,10 @@ def run(
             else:
                 task.source_srt_list = []
                 task.target_srt_list = []
+                task.should_dubbing = False
+                task.should_recogn2 = False
             task.should_recogn = False
             task.should_trans = False
-            if has_burn_annotations and not getattr(task, "is_audio_trans", False) and getattr(task.cfg, "app_mode", "") != "tiqu":
-                task.should_hebing = True
             if not was_clear_cache and _stage_merged_dubbing_for_render(task):
                 reused_merged_dub = True
                 task.should_dubbing = True
